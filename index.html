@@ -80,6 +80,7 @@
     <div class="row"><button onclick="wipe()">Delete all cards</button></div>
   <p>Restore from a backup:</p>
   <input type="file" accept=".json" onchange="restore(this)">
+    <input id="search" type="search" placeholder="Search cards" oninput="renderList()" style="width:100%; padding:10px;">
   <div id="items"></div>
 </section>
 
@@ -314,8 +315,13 @@ function item(c, note, ...buttons) {
 }
 
 function renderList() {
+  // Treats curly apostrophes and long dashes like the plain ones you type
+  const plain = s => s.toLowerCase().replace(/’/g, "'").replace(/–/g, '-');
+  const term = plain($('search').value.trim());
   const score = c => c.right + c.wrong ? c.right / (c.right + c.wrong) : 2;
-  const active = cards.filter(c => !c.off).sort((x, y) => score(x) - score(y));
+  const active = cards
+    .filter(c => !c.off && plain([c.q, c.a, c.d || ''].join(' ')).includes(term))
+    .sort((x, y) => score(x) - score(y));
   $('items').replaceChildren(...active.map(c =>
     item(c, 'Success: ' + rate(c) + ', level ' + c.level,
       button('Edit', () => editCard(c, 'list')),
