@@ -89,7 +89,8 @@
 <script>
 const KEY = 'flashcards-v1';
 // How many other cards go by before a card returns, for levels 1 to 5
-const GAPS = [[8,15], [30,45], [70,100], [140,180], [250,300]];
+const GAPS = [[3,6], [10,15], [30,45], [100,130], [250,300]];
+const LIMIT = 20;   // shaky cards allowed before new ones pause
 const YEARS = /\b(1[4-9]|20)\d\d(s|[–-]\d{2,4})?\b/g;
 const $ = id => document.getElementById(id);
 let cards = [], current = null, editing = null, returnTo = 'add', revealed = false;
@@ -122,12 +123,16 @@ function show(name) {
 function next() {
   const last = current;
   const live = cards.filter(c => !c.off && c !== last);
-  const soonest = (x, y) => x.wait - y.wait;
-  const due = live.filter(c => c.wait <= 0).sort(soonest);
+  const shaky = cards.filter(c => !c.off && c.wait !== undefined && c.level <= 2);
+  const due = live.filter(c => c.wait <= 0)
+                  .sort((x, y) => x.level - y.level || x.wait - y.wait);
   const unseen = live.filter(c => c.wait === undefined);
-  if (due.length && (!unseen.length || Math.random() < 0.5)) current = due[0];
-  else if (unseen.length) current = unseen[Math.floor(Math.random() * unseen.length)];
-  else current = live.sort(soonest)[0] || (cards.includes(last) && !last.off ? last : null);
+  const waiting = live.filter(c => c.wait !== undefined)
+                      .sort((x, y) => (x.level > 2) - (y.level > 2) || x.wait - y.wait);
+  if (due.length) current = due[0];
+  else if (unseen.length && shaky.length < LIMIT)
+    current = unseen[Math.floor(Math.random() * unseen.length)];
+  else current = waiting[0] || unseen[0] || (cards.includes(last) && !last.off ? last : null);
   render();
 }
 
