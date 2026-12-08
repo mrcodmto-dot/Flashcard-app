@@ -13,8 +13,11 @@
   textarea { width: 100%; padding: 8px; margin: 6px 0; }
   .row { display: flex; gap: 8px; margin: 8px 0; }
   .row button { flex: 1; }
-  .card { border: 1px solid #999; border-radius: 12px; padding: 24px; margin: 12px 0;
-          min-height: 120px; text-align: center; font-size: 20px; white-space: pre-wrap; }
+  .card { position: relative; border: 1px solid #999; border-radius: 12px; padding: 48px 20px 24px;
+          margin: 12px 0; min-height: 120px; text-align: center; font-size: 20px; white-space: pre-wrap; }
+  .info { position: absolute; top: 8px; right: 8px; width: 34px; height: 34px; padding: 0;
+          border-radius: 50%; font-family: Georgia, serif; font-style: italic; }
+  #details { background: #eee; color: #000; border-radius: 8px; padding: 12px; white-space: pre-wrap; }
   .item { border-bottom: 1px solid #ccc; padding: 10px 0; }
   .item small { display: block; margin: 4px 0; }
   .item button { padding: 6px 12px; margin-right: 6px; }
@@ -24,31 +27,46 @@
 <body>
 <div class="row">
   <button onclick="show('study')">Study</button>
-  <button onclick="show('add')">Add</button>
+  <button onclick="newCard()">Add</button>
   <button onclick="show('list')">My cards</button>
 </div>
 
 <section id="study">
-  <div class="card" id="question"></div>
-  <div class="card" id="answer" hidden></div>
+  <div class="card">
+    <button class="info" id="frontInfo" onclick="toggleDetails()" aria-label="Details">i</button>
+    <div id="question"></div>
+  </div>
+  <div class="card" id="backCard" hidden>
+    <button class="info" onclick="toggleDetails()" aria-label="Details">i</button>
+    <div id="answer"></div>
+  </div>
+  <div id="details" hidden></div>
   <div class="row"><button id="reveal" onclick="reveal()">Show answer</button></div>
   <div class="row" id="grade" hidden>
     <button onclick="grade(false)">Didn't know it</button>
     <button onclick="grade(true)">I got it</button>
+  </div>
+  <div class="row" id="extra">
+    <button onclick="setAside()">I don't need this</button>
+    <button onclick="veryGood()">I feel very good about this</button>
+  </div>
+  <div class="row" id="editRow" hidden>
+    <button onclick="editCard(current, 'study')">Edit this card</button>
   </div>
   <p id="stats"></p>
 </section>
 
 <section id="add" hidden>
   <h3 id="formTitle">Add a card</h3>
-  <textarea id="q" placeholder="Question"></textarea>
-  <textarea id="a" placeholder="Answer"></textarea>
+  <textarea id="q" placeholder="Front"></textarea>
+  <textarea id="a" placeholder="Back"></textarea>
+  <textarea id="d" rows="6" placeholder="Details (optional)"></textarea>
   <div class="row"><button onclick="saveCard()">Save card</button></div>
 
   <h3>Import from spreadsheet</h3>
-  <p>Column A = question, column B = answer.</p>
+  <p>Column A = front, B = back, C = details (optional).</p>
   <input type="file" accept=".csv,.tsv,.txt" onchange="importFile(this)">
-  <textarea id="paste" rows="5" placeholder="Or paste your two columns here"></textarea>
+  <textarea id="paste" rows="5" placeholder="Or paste your columns here"></textarea>
   <div class="row"><button onclick="importPaste()">Import pasted cards</button></div>
 </section>
 
@@ -61,9 +79,11 @@
 
 <script>
 const KEY = 'flashcards-v1';
-const WEIGHTS = [16, 8, 4, 2, 1];   // level 1 appears most, level 5 least
+// How many other cards go by before a card returns, for levels 1 to 5
+const GAPS = [[8,15], [30,45], [70,100], [140,180], [250,300]];
+const YEARS = /\b(1[4-9]|20)\d\d(s|[–-]\d{2,4})?\b/g;
 const $ = id => document.getElementById(id);
-let cards = [], current = null, editing = null;
+let cards = [], current = null, editing = null, returnTo = 'add', revealed = false;
 try { cards = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
 
 function save() {
@@ -71,16 +91,32 @@ function save() {
   catch (e) { alert('Could not save on this device.'); }
 }
 
+function schedule(c) {
+  const [lo, hi] = GAPS[c.level - 1];
+  c.wait = lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+// Gives progress saved by the old version a place in the new schedule
+function upgrade() {
+  for (const c of cards)
+    if (c.wait === undefined && (c.right + c.wrong > 0 || c.level === 5)) schedule(c);
+}
+
 function show(name) {
   for (const s of ['study', 'add', 'list']) $(s).hidden = s !== name;
-  if (name === 'study') cards.includes(current) ? render() : next();
+  if (name === 'study') cards.includes(current) && !current.off ? render() : next();
   if (name === 'list') renderList();
 }
 
 function next() {
-  const pool = cards.length > 1 ? cards.filter(c => c !== current) : cards;
-  let r = Math.random() * pool.reduce((sum, c) => sum + WEIGHTS[c.level - 1], 0);
-  current = pool.find(c => (r -= WEIGHTS[c.level - 1]) < 0) || null;
+  const last = current;
+  const live = cards.filter(c => !c.off && c !== last);
+  const soonest = (x, y) => x.wait - y.wait;
+  const due = live.filter(c => c.wait <= 0).sort(soonest);
+  const unseen = live.filter(c => c.wait === undefined);
+  if (due.length && (!unseen.length || Math.random() < 0.5)) current = due[0];
+  else if (unseen.length) current = unseen[Math.floor(Math.random() * unseen.length)];
+  else current = live.sort(soonest)[0] || (cards.includes(last) && !last.off ? last : null);
   render();
 }
 
@@ -90,46 +126,88 @@ function rate(c) {
 }
 
 function render() {
-  $('question').textContent = current ? current.q : 'No cards yet. Tap Add.';
+  revealed = false;
+  $('question').textContent = current ? current.q :
+    cards.length ? 'Every card is set aside. Bring some back in My cards.' : 'No cards yet. Tap Add.';
   $('answer').textContent = current ? current.a : '';
-  $('answer').hidden = $('grade').hidden = true;
-  $('reveal').hidden = !current;
+  for (const id of ['backCard', 'grade', 'details', 'editRow']) $(id).hidden = true;
+  for (const id of ['reveal', 'extra', 'frontInfo']) $(id).hidden = !current;
+  const active = cards.filter(c => !c.off);
   $('stats').textContent = current
-    ? 'This card: ' + rate(current) + '. Mastered: ' +
-      cards.filter(c => c.level === 5).length + ' of ' + cards.length
+    ? 'This card: ' + rate(current) + '. Strong: ' +
+      active.filter(c => c.level === 5).length + ' of ' + active.length
     : '';
 }
 
+function fillDetails() {
+  const text = (current && current.d) || 'No details yet.';
+  // Years stay hidden until you've seen the answer
+  $('details').textContent = revealed ? text : text.replace(YEARS, '????');
+}
+
+function toggleDetails() {
+  $('details').hidden = !$('details').hidden;
+  fillDetails();
+}
+
 function reveal() {
-  $('answer').hidden = $('grade').hidden = false;
+  revealed = true;
+  for (const id of ['backCard', 'grade', 'editRow']) $(id).hidden = false;
   $('reveal').hidden = true;
+  fillDetails();
+}
+
+function finish() {
+  for (const c of cards) if (c !== current && c.wait !== undefined) c.wait--;
+  save();
+  next();
 }
 
 function grade(ok) {
   if (ok) { current.right++; current.level = Math.min(5, current.level + 1); }
   else { current.wrong++; current.level = 1; }
-  save();
-  next();
+  schedule(current);
+  finish();
 }
 
-// Same question twice updates the answer and keeps your progress
-function upsert(q, a) {
+function veryGood() { current.level = 5; schedule(current); finish(); }
+function setAside() { current.off = true; finish(); }
+
+function upsert(q, a, d) {
   const found = cards.find(c => c.q === q);
-  if (found) found.a = a;
+  if (found) { found.a = a; if (d) found.d = d; }
   else cards.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2),
-                    q, a, level: 1, right: 0, wrong: 0 });
+                    q, a, d, level: 1, right: 0, wrong: 0 });
+}
+
+function clearForm() {
+  editing = null;
+  $('q').value = $('a').value = $('d').value = '';
+  $('formTitle').textContent = 'Add a card';
+}
+
+function newCard() { clearForm(); show('add'); }
+
+function editCard(c, from) {
+  editing = c;
+  returnTo = from;
+  $('q').value = c.q;
+  $('a').value = c.a;
+  $('d').value = c.d || '';
+  $('formTitle').textContent = 'Edit card';
+  show('add');
 }
 
 function saveCard() {
-  const q = $('q').value.trim(), a = $('a').value.trim();
-  if (!q || !a) return alert('Fill in both boxes.');
-  if (editing) { editing.q = q; editing.a = a; }
-  else upsert(q, a);
-  editing = null;
-  $('q').value = $('a').value = '';
-  $('formTitle').textContent = 'Add a card';
+  const q = $('q').value.trim(), a = $('a').value.trim(), d = $('d').value.trim();
+  if (!q || !a) return alert('Fill in the front and back.');
+  const wasEditing = editing;
+  if (wasEditing) Object.assign(wasEditing, { q, a, d });
+  else upsert(q, a, d);
   save();
-  alert('Saved.');
+  clearForm();
+  if (wasEditing) show(returnTo);
+  else alert('Saved.');
 }
 
 function parseRows(text) {
@@ -156,10 +234,10 @@ function parseRows(text) {
 function importText(text) {
   let count = 0;
   parseRows(text).forEach((r, i) => {
-    const q = (r[0] || '').trim(), a = (r[1] || '').trim();
-    const header = i === 0 && /^(question|front|term)$/i.test(q)
-                           && /^(answer|back|definition)$/i.test(a);
-    if (q && a && !header) { upsert(q, a); count++; }
+    const [q = '', a = '', d = ''] = r.map(x => x.trim());
+    const header = i === 0 && /^(question|front|term)\b/i.test(q)
+                           && /^(answer|back|definition|year)\b/i.test(a);
+    if (q && a && !header) { upsert(q, a, d); count++; }
   });
   save();
   alert('Imported ' + count + ' cards.');
@@ -189,22 +267,16 @@ function renderList() {
     const info = document.createElement('small');
     div.className = 'item';
     div.textContent = c.q;
-    info.textContent = 'Success: ' + rate(c) + ', level ' + c.level;
+    info.textContent = (c.off ? 'SET ASIDE. ' : '') + 'Success: ' + rate(c) + ', level ' + c.level;
     div.append(info,
-      button('Edit', () => {
-        editing = c;
-        $('q').value = c.q;
-        $('a').value = c.a;
-        $('formTitle').textContent = 'Edit card';
-        show('add');
-      }),
+      button('Edit', () => editCard(c, 'list')),
       button('Delete', () => {
         if (!confirm('Delete this card?')) return;
         cards = cards.filter(x => x !== c);
-        if (editing === c) editing = null;
         save();
         renderList();
       }));
+    if (c.off) div.append(button('Bring back', () => { delete c.off; save(); renderList(); }));
     return div;
   }));
 }
@@ -225,10 +297,11 @@ async function backup() {
 async function restore(input) {
   try {
     const data = JSON.parse(await input.files[0].text());
-    if (!Array.isArray(data) || !data.every(c => c.q && c.a && WEIGHTS[c.level - 1])) throw 0;
+    if (!Array.isArray(data) || !data.every(c => c.q && c.a && GAPS[c.level - 1])) throw 0;
     if (confirm('Replace all current cards with this backup?')) {
       cards = data;
       current = editing = null;
+      upgrade();
       save();
       renderList();
     }
@@ -237,6 +310,7 @@ async function restore(input) {
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+upgrade();
 next();
 </script>
 </body>
