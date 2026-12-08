@@ -29,6 +29,7 @@
   <button onclick="show('study')">Study</button>
   <button onclick="newCard()">Add</button>
   <button onclick="show('list')">My cards</button>
+  <button onclick="show('removed')">Removed</button>
 </div>
 
 <section id="study">
@@ -47,8 +48,11 @@
     <button onclick="grade(true)">I got it</button>
   </div>
   <div class="row" id="extra">
-    <button onclick="setAside()">I don't need this</button>
+    <button onclick="setAside()">I don't need to know this</button>
     <button onclick="veryGood()">I feel very good about this</button>
+  </div>
+  <div class="row" id="undoRow" hidden>
+    <button onclick="undo()">↶ Undo last choice</button>
   </div>
   <div class="row" id="editRow" hidden>
     <button onclick="editCard(current, 'study')">Edit this card</button>
@@ -77,6 +81,11 @@
   <div id="items"></div>
 </section>
 
+<section id="removed" hidden>
+  <h3 id="removedTitle">Removed cards</h3>
+  <div id="removedItems"></div>
+</section>
+
 <script>
 const KEY = 'flashcards-v1';
 // How many other cards go by before a card returns, for levels 1 to 5
@@ -84,6 +93,7 @@ const GAPS = [[8,15], [30,45], [70,100], [140,180], [250,300]];
 const YEARS = /\b(1[4-9]|20)\d\d(s|[–-]\d{2,4})?\b/g;
 const $ = id => document.getElementById(id);
 let cards = [], current = null, editing = null, returnTo = 'add', revealed = false;
+let undoStack = [];
 try { cards = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
 
 function save() {
@@ -96,16 +106,17 @@ function schedule(c) {
   c.wait = lo + Math.floor(Math.random() * (hi - lo + 1));
 }
 
-// Gives progress saved by the old version a place in the new schedule
+// Gives progress saved by an older version a place in the schedule
 function upgrade() {
   for (const c of cards)
     if (c.wait === undefined && (c.right + c.wrong > 0 || c.level === 5)) schedule(c);
 }
 
 function show(name) {
-  for (const s of ['study', 'add', 'list']) $(s).hidden = s !== name;
+  for (const s of ['study', 'add', 'list', 'removed']) $(s).hidden = s !== name;
   if (name === 'study') cards.includes(current) && !current.off ? render() : next();
   if (name === 'list') renderList();
+  if (name === 'removed') renderRemoved();
 }
 
 function next() {
@@ -128,10 +139,11 @@ function rate(c) {
 function render() {
   revealed = false;
   $('question').textContent = current ? current.q :
-    cards.length ? 'Every card is set aside. Bring some back in My cards.' : 'No cards yet. Tap Add.';
+    cards.length ? 'Every card has been removed. See the Removed tab.' : 'No cards yet. Tap Add.';
   $('answer').textContent = current ? current.a : '';
   for (const id of ['backCard', 'grade', 'details', 'editRow']) $(id).hidden = true;
   for (const id of ['reveal', 'extra', 'frontInfo']) $(id).hidden = !current;
+  $('undoRow').hidden = !undoStack.length;
   const active = cards.filter(c => !c.off);
   $('stats').textContent = current
     ? 'This card: ' + rate(current) + '. Strong: ' +
@@ -157,21 +169,45 @@ function reveal() {
   fillDetails();
 }
 
-function finish() {
-  for (const c of cards) if (c !== current && c.wait !== undefined) c.wait--;
+// Makes a choice on the current card and remembers how to reverse it
+function act(change) {
+  const card = current;
+  const { level, right, wrong, wait, off } = card;
+  const entry = { card, revealed, before: { level, right, wrong, wait, off } };
+  change(card);
+  entry.others = cards.filter(c => c !== card && c.wait !== undefined);
+  for (const c of entry.others) c.wait--;
+  undoStack.push(entry);
+  if (undoStack.length > 20) undoStack.shift();
   save();
   next();
 }
 
-function grade(ok) {
-  if (ok) { current.right++; current.level = Math.min(5, current.level + 1); }
-  else { current.wrong++; current.level = 1; }
-  schedule(current);
-  finish();
+function undo() {
+  const entry = undoStack.pop();
+  if (!entry) return;
+  const card = entry.card;
+  Object.assign(card, entry.before);
+  if (card.wait === undefined) delete card.wait;
+  if (!card.off) delete card.off;
+  for (const c of entry.others) c.wait++;
+  save();
+  if (!cards.includes(card)) return next();
+  current = card;
+  render();
+  if (entry.revealed) reveal();
 }
 
-function veryGood() { current.level = 5; schedule(current); finish(); }
-function setAside() { current.off = true; finish(); }
+function grade(ok) {
+  act(c => {
+    if (ok) { c.right++; c.level = Math.min(5, c.level + 1); }
+    else { c.wrong++; c.level = 1; }
+    schedule(c);
+  });
+}
+
+function veryGood() { act(c => { c.level = 5; schedule(c); }); }
+function setAside() { act(c => { c.off = true; }); }
 
 function upsert(q, a, d) {
   const found = cards.find(c => c.q === q);
@@ -260,25 +296,36 @@ function button(label, action) {
   return b;
 }
 
+function item(c, note, ...buttons) {
+  const div = document.createElement('div');
+  const small = document.createElement('small');
+  div.className = 'item';
+  div.textContent = c.q;
+  small.textContent = note;
+  div.append(small, ...buttons);
+  return div;
+}
+
 function renderList() {
   const score = c => c.right + c.wrong ? c.right / (c.right + c.wrong) : 2;
-  $('items').replaceChildren(...[...cards].sort((x, y) => score(x) - score(y)).map(c => {
-    const div = document.createElement('div');
-    const info = document.createElement('small');
-    div.className = 'item';
-    div.textContent = c.q;
-    info.textContent = (c.off ? 'SET ASIDE. ' : '') + 'Success: ' + rate(c) + ', level ' + c.level;
-    div.append(info,
+  const active = cards.filter(c => !c.off).sort((x, y) => score(x) - score(y));
+  $('items').replaceChildren(...active.map(c =>
+    item(c, 'Success: ' + rate(c) + ', level ' + c.level,
       button('Edit', () => editCard(c, 'list')),
       button('Delete', () => {
-        if (!confirm('Delete this card?')) return;
+        if (!confirm('Delete this card for good?')) return;
         cards = cards.filter(x => x !== c);
         save();
         renderList();
-      }));
-    if (c.off) div.append(button('Bring back', () => { delete c.off; save(); renderList(); }));
-    return div;
-  }));
+      }))));
+}
+
+function renderRemoved() {
+  const gone = cards.filter(c => c.off);
+  $('removedTitle').textContent = 'Removed cards (' + gone.length + ')';
+  $('removedItems').replaceChildren(...gone.map(c =>
+    item(c, 'Back: ' + c.a,
+      button('Put back', () => { delete c.off; save(); renderRemoved(); }))));
 }
 
 async function backup() {
@@ -301,6 +348,7 @@ async function restore(input) {
     if (confirm('Replace all current cards with this backup?')) {
       cards = data;
       current = editing = null;
+      undoStack = [];
       upgrade();
       save();
       renderList();
