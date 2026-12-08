@@ -77,6 +77,7 @@
 
 <section id="list" hidden>
   <div class="row"><button onclick="backup()">Back up</button></div>
+    <div class="row"><button onclick="wipe()">Delete all cards</button></div>
   <p>Restore from a backup:</p>
   <input type="file" accept=".json" onchange="restore(this)">
   <div id="items"></div>
@@ -362,7 +363,15 @@ async function restore(input) {
   } catch (e) { alert('That is not a valid backup file.'); }
   input.value = '';
 }
-
+function wipe() {
+  if (!confirm('Delete ALL cards and progress?')) return;
+  cards = [];
+  current = null;
+  undoStack = [];
+  clearForm();
+  save();
+  renderList();
+}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 upgrade();
 next();
