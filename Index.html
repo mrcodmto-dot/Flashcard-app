@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flashcards</title>
+<link rel="manifest" href="manifest.json">
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 500px; margin: 0 auto; padding: 16px; }
+  button, input, textarea { font: inherit; font-size: 16px; box-sizing: border-box; }
+  button { padding: 12px; border-radius: 8px; border: 1px solid #999; background: #eee; color: #000; }
+  input[type=file] { margin: 8px 0; max-width: 100%; }
+  textarea { width: 100%; padding: 8px; margin: 6px 0; }
+  .row { display: flex; gap: 8px; margin: 8px 0; }
+  .row button { flex: 1; }
+  .card { border: 1px solid #999; border-radius: 12px; padding: 24px; margin: 12px 0;
+          min-height: 120px; text-align: center; font-size: 20px; white-space: pre-wrap; }
+  .item { border-bottom: 1px solid #ccc; padding: 10px 0; }
+  .item small { display: block; margin: 4px 0; }
+  .item button { padding: 6px 12px; margin-right: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="row">
+  <button onclick="show('study')">Study</button>
+  <button onclick="show('add')">Add</button>
+  <button onclick="show('list')">My cards</button>
+</div>
+
+<section id="study">
+  <div class="card" id="question"></div>
+  <div class="card" id="answer" hidden></div>
+  <div class="row"><button id="reveal" onclick="reveal()">Show answer</button></div>
+  <div class="row" id="grade" hidden>
+    <button onclick="grade(false)">Didn't know it</button>
+    <button onclick="grade(true)">I got it</button>
+  </div>
+  <p id="stats"></p>
+</section>
+
+<section id="add" hidden>
+  <h3 id="formTitle">Add a card</h3>
+  <textarea id="q" placeholder="Question"></textarea>
+  <textarea id="a" placeholder="Answer"></textarea>
+  <div class="row"><button onclick="saveCard()">Save card</button></div>
+
+  <h3>Import from spreadsheet</h3>
+  <p>Column A = question, column B = answer.</p>
+  <input type="file" accept=".csv,.tsv,.txt" onchange="importFile(this)">
+  <textarea id="paste" rows="5" placeholder="Or paste your two columns here"></textarea>
+  <div class="row"><button onclick="importPaste()">Import pasted cards</button></div>
+</section>
+
+<section id="list" hidden>
+  <div class="row"><button onclick="backup()">Back up</button></div>
+  <p>Restore from a backup:</p>
+  <input type="file" accept=".json" onchange="restore(this)">
+  <div id="items"></div>
+</section>
+
+<script>
+const KEY = 'flashcards-v1';
+const WEIGHTS = [16, 8, 4, 2, 1];   // level 1 appears most, level 5 least
+const $ = id => document.getElementById(id);
+let cards = [], current = null, editing = null;
+try { cards = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(cards)); }
+  catch (e) { alert('Could not save on this device.'); }
+}
+
+function show(name) {
+  for (const s of ['study', 'add', 'list']) $(s).hidden = s !== name;
+  if (name === 'study') cards.includes(current) ? render() : next();
+  if (name === 'list') renderList();
+}
+
+function next() {
+  const pool = cards.length > 1 ? cards.filter(c => c !== current) : cards;
+  let r = Math.random() * pool.reduce((sum, c) => sum + WEIGHTS[c.level - 1], 0);
+  current = pool.find(c => (r -= WEIGHTS[c.level - 1]) < 0) || null;
+  render();
+}
+
+function rate(c) {
+  const n = c.right + c.wrong;
+  return n ? Math.round(100 * c.right / n) + '% (' + c.right + '/' + n + ')' : 'not tried yet';
+}
+
+function render() {
+  $('question').textContent = current ? current.q : 'No cards yet. Tap Add.';
+  $('answer').textContent = current ? current.a : '';
+  $('answer').hidden = $('grade').hidden = true;
+  $('reveal').hidden = !current;
+  $('stats').textContent = current
+    ? 'This card: ' + rate(current) + '. Mastered: ' +
+      cards.filter(c => c.level === 5).length + ' of ' + cards.length
+    : '';
+}
+
+function reveal() {
+  $('answer').hidden = $('grade').hidden = false;
+  $('reveal').hidden = true;
+}
+
+function grade(ok) {
+  if (ok) { current.right++; current.level = Math.min(5, current.level + 1); }
+  else { current.wrong++; current.level = 1; }
+  save();
+  next();
+}
+
+// Same question twice updates the answer and keeps your progress
+function upsert(q, a) {
+  const found = cards.find(c => c.q === q);
+  if (found) found.a = a;
+  else cards.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+                    q, a, level: 1, right: 0, wrong: 0 });
+}
+
+function saveCard() {
+  const q = $('q').value.trim(), a = $('a').value.trim();
+  if (!q || !a) return alert('Fill in both boxes.');
+  if (editing) { editing.q = q; editing.a = a; }
+  else upsert(q, a);
+  editing = null;
+  $('q').value = $('a').value = '';
+  $('formTitle').textContent = 'Add a card';
+  save();
+  alert('Saved.');
+}
+
+function parseRows(text) {
+  text = text.replace(/^\uFEFF/, '');
+  const sep = text.split('\n')[0].includes('\t') ? '\t' : ',';
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') field += ch;
+      else if (text[i + 1] === '"') { field += '"'; i++; }
+      else quoted = false;
+    } else if (ch === '"' && field === '') quoted = true;
+    else if (ch === sep) { row.push(field); field = ''; }
+    else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else if (ch !== '\r') field += ch;
+  }
+  row.push(field);
+  rows.push(row);
+  return rows;
+}
+
+function importText(text) {
+  let count = 0;
+  parseRows(text).forEach((r, i) => {
+    const q = (r[0] || '').trim(), a = (r[1] || '').trim();
+    const header = i === 0 && /^(question|front|term)$/i.test(q)
+                           && /^(answer|back|definition)$/i.test(a);
+    if (q && a && !header) { upsert(q, a); count++; }
+  });
+  save();
+  alert('Imported ' + count + ' cards.');
+}
+
+async function importFile(input) {
+  if (input.files[0]) importText(await input.files[0].text());
+  input.value = '';
+}
+
+function importPaste() {
+  importText($('paste').value);
+  $('paste').value = '';
+}
+
+function button(label, action) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = action;
+  return b;
+}
+
+function renderList() {
+  const score = c => c.right + c.wrong ? c.right / (c.right + c.wrong) : 2;
+  $('items').replaceChildren(...[...cards].sort((x, y) => score(x) - score(y)).map(c => {
+    const div = document.createElement('div');
+    const info = document.createElement('small');
+    div.className = 'item';
+    div.textContent = c.q;
+    info.textContent = 'Success: ' + rate(c) + ', level ' + c.level;
+    div.append(info,
+      button('Edit', () => {
+        editing = c;
+        $('q').value = c.q;
+        $('a').value = c.a;
+        $('formTitle').textContent = 'Edit card';
+        show('add');
+      }),
+      button('Delete', () => {
+        if (!confirm('Delete this card?')) return;
+        cards = cards.filter(x => x !== c);
+        if (editing === c) editing = null;
+        save();
+        renderList();
+      }));
+    return div;
+  }));
+}
+
+async function backup() {
+  const file = new File([JSON.stringify(cards)], 'flashcards-backup.json',
+                        { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch (e) {}
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  link.click();
+}
+
+async function restore(input) {
+  try {
+    const data = JSON.parse(await input.files[0].text());
+    if (!Array.isArray(data) || !data.every(c => c.q && c.a && WEIGHTS[c.level - 1])) throw 0;
+    if (confirm('Replace all current cards with this backup?')) {
+      cards = data;
+      current = editing = null;
+      save();
+      renderList();
+    }
+  } catch (e) { alert('That is not a valid backup file.'); }
+  input.value = '';
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+next();
+</script>
+</body>
+</html>
